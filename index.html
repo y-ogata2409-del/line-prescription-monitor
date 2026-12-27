@@ -51,10 +51,12 @@
         .status-dot.alerting { background: #ef4444; animation: dotBlink 0.8s infinite; }
         @keyframes dotBlink { 0%,100% { opacity:1; } 50% { opacity:0.2; } }
         .status-text { font-weight: bold; font-size: 15px; }
+        .view-days-wrap { margin-left: auto; font-size: 12px; color: #475569; display: flex; align-items: center; gap: 4px; }
+        .view-days-wrap select { padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px; color: #1e293b; }
         .btn-mute-master {
             background: #ea580c; color: white; border: none; border-radius: 4px;
             cursor: pointer; font-weight: bold; display: none;
-            padding: 10px 18px; font-size: 15px; margin-left: auto;
+            padding: 10px 18px; font-size: 15px; margin-left: 0;
         }
         .btn-mute-master.visible { display: inline-block; animation: pulseEffect 1.2s infinite ease-in-out; }
         @keyframes pulseEffect {
@@ -107,6 +109,22 @@
             border: 1px solid #fcd34d; font-size: 10px; font-weight: bold;
             padding: 1px 6px; border-radius: 10px; margin-top: 3px;
         }
+
+        /* 受付店舗タグ・店舗割り当て */
+        .shop-tag {
+            display: inline-block; font-size: 11px; font-weight: bold; color: #334155;
+            background: #e2e8f0; border-radius: 10px; padding: 2px 8px; margin-top: 4px;
+        }
+        .shop-tag.unselected { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+        .assign-wrap { display: flex; gap: 4px; align-items: center; margin-top: 4px; }
+        .assign-select { font-size: 12px; padding: 4px; border: 1px solid #cbd5e1; border-radius: 4px; max-width: 130px; color: #1e293b; }
+        .btn-assign {
+            background: #b91c1c; color: white; border: none; border-radius: 4px;
+            padding: 5px 8px; font-size: 12px; font-weight: bold; cursor: pointer;
+            white-space: nowrap; margin-top: 4px;
+        }
+        .assign-wrap .btn-assign { margin-top: 0; }
+        .btn-assign:hover { background: #991b1b; }
 
         /* インライン編集レイアウト */
         .inline-edit-wrap { display: flex; align-items: center; gap: 4px; margin-top: 5px; }
@@ -279,6 +297,8 @@
 </head>
 <body>
 
+<div id="authErrorBanner" style="display: none; background: #111827; color: white; padding: 15px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: bold; font-size: 16px;"></div>
+
 <div id="leakAlertBanner" style="display: none; background: #ef4444; color: white; padding: 15px 20px; border-radius: 8px; margin-bottom: 20px; font-weight: bold; font-size: 16px; box-shadow: 0 4px 12px rgba(239,68,68,0.3); position: relative;">
     <div style="margin-right: 120px;">
         ⚠️ 【通知漏れ警告】LINE受信から設定時間以上経過しても、通知が送られていない患者様がいます！ 
@@ -300,7 +320,7 @@
 </div>
 
 <h1>💊 LINE処方箋受付 受信モニター</h1>
-<div id="shopName" class="shop-badge">店舗コード未指定</div>
+<div id="shopName" class="shop-badge">読み込み中...</div>
 
 <div id="audioBanner">
     <div class="banner-icon">🔔</div>
@@ -314,6 +334,14 @@
 <div class="status-bar">
     <div class="status-dot" id="statusDot"></div>
     <span class="status-text" id="statusText" style="color:#666;">状態: 準備中...</span>
+    <label class="view-days-wrap">表示期間
+        <select id="viewDays">
+            <option value="1">直近1日</option>
+            <option value="3" selected>直近3日</option>
+            <option value="7">直近7日</option>
+            <option value="30">直近30日</option>
+        </select>
+    </label>
     <button class="btn-mute-master" id="muteMasterBtn">🔕 とりあえず音を止める</button>
 </div>
 
@@ -408,7 +436,7 @@
     </div>
 </div>
 
-<!-- ===== ★新規：患者情報モーダル ===== -->
+<!-- ===== 患者情報モーダル ===== -->
 <div id="patientInfoModal" class="modal-mask">
     <div class="patient-modal-window">
         <p class="patient-modal-title">🏥 患者情報の確認・編集</p>
@@ -445,7 +473,7 @@
     </div>
 </div>
 
-<!-- ===== ★新規：申し送りアラートモーダル ===== -->
+<!-- ===== 申し送りアラートモーダル ===== -->
 <div id="handoverAlertModal" class="modal-mask">
     <div class="handover-alert-window">
         <p class="handover-alert-title">📋 申し送り事項があります</p>
@@ -459,10 +487,19 @@
 
 <script>
     const GAS_URL = 'https://script.google.com/macros/s/AKfycbx0FTHjd8eDUkbavljJcaGNW0p29oHH490jY6IlN7eMPLPJ3oWpE2fsvFvFibr2SyAL/exec';
-    const SHOP_MASTER = { '1': '友愛医療センター店', '2': '豊見城中央病院前店', '3': '豊見城薬局' };
-    const urlParams = new URLSearchParams(window.location.search);
-    const targetShopName = SHOP_MASTER[urlParams.get('p')] || '';
-    document.getElementById('shopName').innerText = targetShopName || '⚠️ 全店舗のデータを表示中';
+
+    // ===== 店舗コード(p)とアクセスキー(key) =====
+    //   店舗画面：?p=1&key=xxxx  ／  本部画面：?p=0&key=xxxx
+    //   店舗名はサーバー（「設定」シートの店舗マスタ）から受け取る
+    const urlParams  = new URLSearchParams(window.location.search);
+    const SHOP_CODE  = (urlParams.get('p')   || '').trim();
+    const ACCESS_KEY = (urlParams.get('key') || '').trim();
+    const GAS_BASE   = `${GAS_URL}?p=${encodeURIComponent(SHOP_CODE)}&key=${encodeURIComponent(ACCESS_KEY)}&`;
+
+    let viewShopName = '';   // 店舗画面ならその店舗名、本部画面なら空
+    let viewRole = '';       // 'shop' or 'hq'
+    let allShops = [];       // 本部画面で「店舗を割り当てる」選択肢に使う
+    let authFailed = false;
 
     // ===== 状態管理 =====
     let isAudioEnabled = false;
@@ -478,8 +515,8 @@
     // 行ごとのユーザーIDキャッシュ（患者情報モーダルで利用）
     let ridToUserIdMap = {};
     let ridToLineNameMap = {};
-    // ★追加：fetchData()の都度受け取る申し送り・個別通知時間をキャッシュしておく
-    //   （行ごとの個別fetchを廃止し、確認ボタン押下時やモーダル表示を即時化するため）
+    let ridToShopMap = {};
+    // fetchData()の都度受け取る申し送り・個別通知時間をキャッシュしておく
     let ridToHandoverMap = {};
     let ridToAlertMinutesMap = {};
 
@@ -489,10 +526,11 @@
     const statusText  = document.getElementById('statusText');
     const statusDot   = document.getElementById('statusDot');
     const muteMasterBtn = document.getElementById('muteMasterBtn');
+    const shopBadge   = document.getElementById('shopName');
     let leakingUserIds = new Set();
     let leakingPatientNameByUserId = {};
-    let suppressedLeakUserIds = new Map();   // ★追加：userId → 抑制解除予定時刻
-    const LEAK_SUPPRESS_MS = 20000;          // ★追加：サーバー反映待ちの猶予（20秒）
+    let suppressedLeakUserIds = new Map();   // userId → 抑制解除予定時刻
+    const LEAK_SUPPRESS_MS = 20000;          // サーバー反映待ちの猶予（20秒）
 
     // ===== HTML属性用安全エスケープ関数 =====
     function escapeHtmlAttr(str) {
@@ -502,6 +540,29 @@
                           .replace(/'/g, '&#39;')
                           .replace(/</g, '&lt;')
                           .replace(/>/g, '&gt;');
+    }
+
+    // ===== 認証エラー表示 =====
+    function showAuthError(msg) {
+        authFailed = true;
+        const b = document.getElementById('authErrorBanner');
+        b.innerText = msg;
+        b.style.display = 'block';
+        shopBadge.innerText = '表示できません';
+        statusText.innerText = '状態: 表示できません';
+        statusText.style.color = '#ef4444';
+        stopAlert();
+        stopLeakAlert();
+    }
+    function handleUnauthorized(result) {
+        if (result && result.status === 'unauthorized') {
+            showAuthError('🔒 このURLでは表示できません。店舗コードとアクセスキーが正しいか、本部へご確認ください。');
+            return true;
+        }
+        return false;
+    }
+    function currentViewDays() {
+        return parseInt(document.getElementById('viewDays').value, 10) || 3;
     }
 
     document.getElementById('initBtn').addEventListener('click', () => {
@@ -521,8 +582,8 @@
         });
     });
     muteMasterBtn.addEventListener('click', triggerMute);
+    document.getElementById('viewDays').addEventListener('change', () => { fetchData(); });
 
-    // ↓ ここに追加
     document.addEventListener('mousemove', () => {
         if (isAlerting) triggerMute();
     });
@@ -585,10 +646,10 @@
     }
     function clearAllMuteState() {
         clearInterval(countdownInterval); muteUntilTime = 0; stopAlert();
-        if (isAudioEnabled) { statusText.innerText = '状態: 定期監視中...'; statusText.style.color = '#22c55e'; }
+        if (isAudioEnabled && !authFailed) { statusText.innerText = '状態: 定期監視中...'; statusText.style.color = '#22c55e'; }
     }
 
-    // ===== ★新規：患者情報モーダル =====
+    // ===== 患者情報モーダル =====
     function openPatientInfoModal(rid) {
         const userId   = ridToUserIdMap[rid]   || '';
         const lineName = ridToLineNameMap[rid]  || '';
@@ -600,8 +661,7 @@
         const pInput = document.getElementById(`pinput-${rid}`);
         document.getElementById('patientModalName').value = pInput ? pInput.value : '';
 
-        // ★変更：申し送り・個別通知時間はサーバーへの個別fetchをせず、
-        //   直近のfetchData()で受け取ったキャッシュから即座に表示する
+        // 申し送り・個別通知時間は、直近のfetchData()で受け取ったキャッシュから即座に表示する
         document.getElementById('patientModalHandover').value     = ridToHandoverMap[rid] || '';
         document.getElementById('patientModalAlertMinutes').value = ridToAlertMinutesMap[rid] || 60;
 
@@ -635,7 +695,7 @@
             badgeEl.style.display = handover ? 'inline-block' : 'none';
         }
 
-        // ★追加：キャッシュも即時更新（次回fetchData()を待たず、確認ボタン押下時に最新内容が出るように）
+        // キャッシュも即時更新（次回fetchData()を待たず、確認ボタン押下時に最新内容が出るように）
         ridToHandoverMap[rid] = handover;
         ridToAlertMinutesMap[rid] = alertMinutes;
 
@@ -648,7 +708,7 @@
             handover: handover,
             alertMinutes: alertMinutes
         });
-        fetch(`${GAS_URL}?${params.toString()}`)
+        fetch(`${GAS_BASE}${params.toString()}`)
             .catch(err => {
                 console.error(err);
                 alert('保存中に通信エラーが発生しました。');
@@ -656,13 +716,55 @@
             });
     }
 
-    // ===== ★新規：申し送りアラートモーダル =====
+    // ===== 申し送りアラートモーダル =====
     function showHandoverAlert(text) {
         document.getElementById('handoverAlertBody').textContent = text;
         document.getElementById('handoverAlertModal').classList.add('open');
     }
     function closeHandoverAlert() {
         document.getElementById('handoverAlertModal').classList.remove('open');
+    }
+
+    // ===== 店舗未選択の受付を店舗に割り当てる =====
+    //   店舗画面：「当店で対応する」→ その店舗に割り当て
+    //   本部画面：プルダウンで選んだ店舗に割り当て
+    function assignShopToRow(rid, shopName) {
+        const label = shopName || viewShopName;
+        if (!label) return;
+        if (!confirm(`この受付を「${label}」の対応として登録します。\nよろしいですか？`)) return;
+        const q = shopName ? `&shop=${encodeURIComponent(shopName)}` : '';
+        fetch(`${GAS_BASE}assignShop=true&id=${encodeURIComponent(rid)}${q}`)
+            .then(res => res.json())
+            .then(result => {
+                if (result.status !== 'success') {
+                    alert('店舗の割り当てに失敗しました：\n' + (result.error || '不明なエラー'));
+                }
+                fetchData();
+            })
+            .catch(err => {
+                console.error(err);
+                alert('通信エラーが発生しました。');
+            });
+    }
+
+    function buildShopSlotHtml(rid, rowShop) {
+        const isUnselected = (rowShop === '未選択');
+        if (viewRole === 'hq') {
+            if (isUnselected) {
+                const opts = allShops.map(s => `<option value="${escapeHtmlAttr(s.name)}">${escapeHtmlAttr(s.name)}</option>`).join('');
+                return `<div class="shop-tag unselected">⚠️ 店舗未選択</div>
+                        <div class="assign-wrap">
+                            <select id="assignsel-${rid}" class="assign-select">${opts}</select>
+                            <button class="btn-assign" onclick="assignShopToRow('${rid}', document.getElementById('assignsel-${rid}').value)">割当</button>
+                        </div>`;
+            }
+            return `<div class="shop-tag">🏪 ${escapeHtmlAttr(rowShop)}</div>`;
+        }
+        if (isUnselected) {
+            return `<div class="shop-tag unselected">⚠️ 店舗未選択</div><br>
+                    <button class="btn-assign" onclick="assignShopToRow('${rid}')">当店で対応する</button>`;
+        }
+        return '';
     }
 
     // ===== 受付（確認完了）ボタン =====
@@ -677,14 +779,14 @@
         if (remaining.length === 0) { globalHasUnread = false; clearAllMuteState(); }
         else { stopAlert(); muteUntilTime = Date.now() + MUTE_DURATION; updateCountdownText(); startCountdownDisplay(); }
 
-        // ★変更：申し送りはGASのレスポンスを待たず、直近のfetchData()で得たキャッシュから即座に表示する
+        // 申し送りはGASのレスポンスを待たず、直近のfetchData()で得たキャッシュから即座に表示する
         const cachedHandover = ridToHandoverMap[receptionId];
         if (cachedHandover && cachedHandover.trim()) {
             showHandoverAlert(cachedHandover.trim());
         }
     
         try {
-            await fetch(`${GAS_URL}?id=${encodeURIComponent(receptionId)}`);
+            await fetch(`${GAS_BASE}id=${encodeURIComponent(receptionId)}`);
         } catch (err) {
             console.error(err);
             pendingCheckIds.delete(receptionId);
@@ -701,15 +803,15 @@
     };
 
     function sendLineNotice(receptionId) {
-        // ↓ この2行を追加
         document.getElementById('leakAlertBanner').style.display = 'none';
         stopLeakAlert();
         activeNoticeReceptionId = receptionId;
 
         const tr = document.querySelector(`tr[data-rid="${CSS.escape(receptionId)}"]`);
         
-        const shopBadgeText = document.getElementById('shopName').innerText;
-        const currentShop = shopBadgeText.includes('⚠️') ? '薬局' : shopBadgeText;
+        // 通知文の店舗名：その受付の店舗 → 見ている店舗画面の店舗 → 「薬局」
+        const rowShop = ridToShopMap[receptionId];
+        const currentShop = (rowShop && rowShop !== '未選択') ? rowShop : (viewShopName || '薬局');
 
         const noInput = tr ? tr.querySelector(`#noinput-${receptionId}`) : null;
         const repNo = noInput ? noInput.value.trim() : '';
@@ -768,7 +870,7 @@
 
         alert('LINE通知の送信リクエストを受け付けました。');
 
-        fetch(`${GAS_URL}?update=true&id=${encodeURIComponent(receptionId)}&notice=true&message=${encodeURIComponent(message)}`)
+        fetch(`${GAS_BASE}update=true&id=${encodeURIComponent(receptionId)}&notice=true&message=${encodeURIComponent(message)}`)
         .then(res => res.json())
         .then(result => {
             if (result.error) {
@@ -803,7 +905,7 @@
                 aiPolish: 'true', text: textValue,
                 welcome: optWelcome, hours: optHours, limit: optLimit
             });
-            const res = await fetch(`${GAS_URL}?${params.toString()}`);
+            const res = await fetch(`${GAS_BASE}${params.toString()}`);
             const result = await res.json();
             
             if (result.status === 'success' && result.polishedText) {
@@ -836,7 +938,7 @@
             }
         }
 
-        fetch(`${GAS_URL}?update=true&id=${encodeURIComponent(receptionId)}&notice=true&noSend=true`)
+        fetch(`${GAS_BASE}update=true&id=${encodeURIComponent(receptionId)}&notice=true&noSend=true`)
         .then(res => res.json())
         .then(result => {
             if (result.error) alert('処理中にエラーが発生しました：\n' + result.error);
@@ -847,7 +949,7 @@
         });
     }
 
-    // ===== 患者名のみを非同期で保存（インライン編集用・既存機能） =====
+    // ===== 患者名のみを非同期で保存（インライン編集用） =====
     function savePatientNameOnly(receptionId) {
         const inputEl = document.getElementById(`pinput-${receptionId}`);
         const okEl    = document.getElementById(`pok-${receptionId}`);
@@ -862,7 +964,7 @@
 
         pendingPatientNameSaves[receptionId] = patientName;
 
-        fetch(`${GAS_URL}?update=true&id=${encodeURIComponent(receptionId)}&patientName=${encodeURIComponent(patientName)}`)
+        fetch(`${GAS_BASE}update=true&id=${encodeURIComponent(receptionId)}&patientName=${encodeURIComponent(patientName)}`)
             .catch(err => {
                 console.error(err);
                 alert('患者名の保存で通信エラーが発生しました。再読込してください。');
@@ -882,7 +984,7 @@
 
         pendingReceptionNoSaves[receptionId] = value;
 
-        fetch(`${GAS_URL}?update=true&id=${encodeURIComponent(receptionId)}&receptionNo=${encodeURIComponent(value)}`)
+        fetch(`${GAS_BASE}update=true&id=${encodeURIComponent(receptionId)}&receptionNo=${encodeURIComponent(value)}`)
             .catch(err => {
                 console.error(err);
                 alert('受付番号の保存で通信エラーが発生しました。再読込してください。');
@@ -890,14 +992,23 @@
             });
     }
 
-    // ===== データ取得 =====
+    // ===== データ取得（サーバー側で店舗・期間を絞ったものだけ受け取る） =====
     async function fetchData() {
-        if (isFetching) return;
+        if (isFetching || authFailed) return;
         isFetching = true;
         try {
-            const res = await fetch(GAS_URL + '?t=' + Date.now());
-            const rawData = await res.json();
-            let myData = targetShopName ? rawData.filter(r => r['受付店舗'] === targetShopName) : rawData;
+            const res = await fetch(`${GAS_BASE}t=${Date.now()}&days=${currentViewDays()}`);
+            const payload = await res.json();
+            if (handleUnauthorized(payload)) return;
+            if (payload.status !== 'success') { console.error(payload); return; }
+
+            viewRole     = payload.role || '';
+            viewShopName = (payload.shop && payload.shop.name) ? payload.shop.name : '';
+            allShops     = payload.shops || [];
+            shopBadge.innerText = viewShopName || '全店舗（本部）';
+            document.title = (viewShopName || '本部') + ' | 薬局LINE受付 管理画面';
+
+            const myData = payload.rows || [];
             globalHasUnread = myData.some(r => r['ステータス'] === '未確認' && !pendingCheckIds.has(r['受付ID']));
             updateTable(myData);
 
@@ -922,9 +1033,11 @@
             const rid    = row['受付ID'] || '';
             if (!rid) return;
             
-            // ユーザーIDとLINE名をキャッシュ
+            // ユーザーID・LINE名・店舗をキャッシュ
             ridToUserIdMap[rid]   = String(row['ユーザーID']  || '').trim();
             ridToLineNameMap[rid] = String(row['LINE名']       || '').trim();
+            const rowShop = String(row['受付店舗'] || '未選択').trim() || '未選択';
+            ridToShopMap[rid] = rowShop;
 
             const isDone = row['ステータス'] === '確認済' || pendingCheckIds.has(rid);
             if (row['ステータス'] === '確認済' && pendingCheckIds.has(rid)) {
@@ -983,7 +1096,7 @@
                        <button class="btn-skip-notice" onclick="markDoneWithoutNotice('${rid}')" title="来局済みなど、LINE通知が不要な場合に使用します">通知せず完了</button>
                    </div>`;
 
-            // ── 患者名列 HTML（クリック可能な上部＋インライン編集の下部） ──
+            // ── 患者名列 HTML（クリック可能な上部＋店舗タグ＋インライン編集の下部） ──
             const patientColHtml = `
                 <div class="patient-info-clickable" onclick="openPatientInfoModal('${rid}')">
                     <div class="patient-name-display">${displayPatientName}</div>
@@ -991,6 +1104,7 @@
                     <span id="handover-badge-${rid}" class="handover-badge" style="display:none;">📋 申し送りあり</span>
                     <div class="hover-hint">クリックで詳細・編集</div>
                 </div>
+                <div class="shop-slot"></div>
                 <div class="inline-edit-wrap">
                     <input type="text" id="pinput-${rid}" class="patient-input" value="${escapeHtmlAttr(rawPatientName)}" placeholder="患者名を入力...">
                     <button class="btn-save-inline btn-blue" onclick="savePatientNameOnly('${rid}')">名前保存</button>
@@ -1048,8 +1162,18 @@
             }
             tr.classList.toggle('done', isDone);
 
-            // ★変更：申し送り・個別通知時間は doGet のレスポンスにすでに含まれているため、
-            //   行ごとの個別fetchは行わず、キャッシュ更新とバッジ表示のみ行う
+            // 受付店舗タグ／店舗の割り当て（内容が変わったときだけ描き直す。プルダウン操作中に消えないように）
+            const slot = tr.querySelector('.shop-slot');
+            if (slot) {
+                const sig = viewRole + '|' + rowShop;
+                if (slot.dataset.sig !== sig) {
+                    slot.innerHTML = buildShopSlotHtml(rid, rowShop);
+                    slot.dataset.sig = sig;
+                }
+            }
+
+            // 申し送り・個別通知時間は doGet のレスポンスにすでに含まれているため、
+            // キャッシュ更新とバッジ表示のみ行う
             const handoverText  = String(row['申し送り'] || '').trim();
             const alertMinutesVal = row['個別通知時間'] ? parseInt(row['個別通知時間'], 10) : 60;
             ridToHandoverMap[rid] = handoverText;
@@ -1065,9 +1189,10 @@
                 }
             }
 
-            // 処方箋列クリックで画像・テキストを開く
+            // 処方箋列クリックで画像・テキストを開く（イベントは1行につき1回だけ登録する）
             const prescriptionTd = tr.querySelector('.col-prescription');
-            if (prescriptionTd) {
+            if (prescriptionTd && !prescriptionTd.dataset.bound) {
+                prescriptionTd.dataset.bound = '1';
                 prescriptionTd.style.cursor = 'pointer';
                 prescriptionTd.addEventListener('click', (e) => {
                     if (e.target.closest('button')) return;
@@ -1082,6 +1207,12 @@
                     }
                 });
             }
+        });
+
+        // 今回のデータに含まれない行（表示期間外になった・他店舗に割り当てられた等）は画面から外す
+        const seenRids = new Set(sorted.map(r => r['受付ID']).filter(Boolean));
+        Array.from(tbody.querySelectorAll('tr')).forEach(tr => {
+            if (!seenRids.has(tr.dataset.rid)) tr.remove();
         });
 
         const currentOrder = Array.from(tbody.children).map(tr => tr.dataset.rid || '');
@@ -1168,8 +1299,12 @@
     });
 
     // ===== 起動 =====
-    fetchData();
-    setInterval(fetchData, 10000);
+    if (!SHOP_CODE || !ACCESS_KEY) {
+        showAuthError('🔒 URLに店舗コードとアクセスキーが必要です（例：…/?p=1&key=xxxxxxxx）。本部へご確認ください。');
+    } else {
+        fetchData();
+        setInterval(fetchData, 10000);
+    }
 
     // ===== 通知漏れアラート =====
     let leakMuteUntil = 0;
@@ -1182,19 +1317,21 @@
     }
     
     function checkNotificationLeak() {
+        if (authFailed) return;
         if (leakFetchController) leakFetchController.abort();
         leakFetchController = new AbortController();
         const { signal } = leakFetchController;
     
-        fetch(`${GAS_URL}?checkLeak=true`, { signal })
+        fetch(`${GAS_BASE}checkLeak=true`, { signal })
             .then(response => response.json())
             .then(result => {
                 leakFetchController = null;
+                if (handleUnauthorized(result)) return;
                 const banner   = document.getElementById('leakAlertBanner');
                 const nameSpan = document.getElementById('leakPatientNames');
                 const now = Date.now();
     
-                // ★追加：抑制期限切れのエントリを掃除
+                // 抑制期限切れのエントリを掃除
                 suppressedLeakUserIds.forEach((expireAt, uid) => {
                     if (now >= expireAt) suppressedLeakUserIds.delete(uid);
                 });
@@ -1203,7 +1340,7 @@
                     const rawUserIds  = result.userIds  || [];
                     const rawPatients = result.patients || [];
     
-                    // ★追加：抑制中でないものだけを残す
+                    // 抑制中でないものだけを残す
                     const filteredUserIds  = [];
                     const filteredPatients = [];
                     rawUserIds.forEach((uid, idx) => {
@@ -1212,7 +1349,7 @@
                         filteredPatients.push(rawPatients[idx]);
                     });
     
-                    // ★追加：サーバー側で既に解消が確認できた抑制エントリは早めに解除
+                    // サーバー側で既に解消が確認できた抑制エントリは早めに解除
                     suppressedLeakUserIds.forEach((_, uid) => {
                         if (!rawUserIds.includes(uid)) suppressedLeakUserIds.delete(uid);
                     });
@@ -1247,7 +1384,7 @@
                     leakingUserIds = new Set();
                     leakingPatientNameByUserId = {};
                     applyLeakRowHighlights();
-                    suppressedLeakUserIds.clear();   // ★追加：漏れなし確定なので抑制も全解除
+                    suppressedLeakUserIds.clear();   // 漏れなし確定なので抑制も全解除
                 }
             })
             .catch(err => {
@@ -1289,8 +1426,9 @@
         const end   = document.getElementById('chatLogEnd').value;
         try {
             const params = new URLSearchParams({ chatLog: 'true', userId: activeChatLogUserId, start, end });
-            const res = await fetch(`${GAS_URL}?${params.toString()}`);
+            const res = await fetch(`${GAS_BASE}${params.toString()}`);
             const data = await res.json();
+            if (handleUnauthorized(data)) return;
             if (data.status !== 'success' || !data.records.length) {
                 container.innerHTML = '<div style="text-align:center; color:#94a3b8; font-size:13px;">この期間のやり取りはありません。</div>';
                 return;
@@ -1343,7 +1481,7 @@
     function clearLeakStateForUser(userId) {
         if (!userId) return;
     
-        // ★追加：サーバー側のフラグクリアが反映されるまで、このユーザーの再検知を抑制
+        // サーバー側のフラグクリアが反映されるまで、このユーザーの再検知を抑制
         suppressedLeakUserIds.set(userId, Date.now() + LEAK_SUPPRESS_MS);
     
         leakingUserIds.delete(userId);
@@ -1363,9 +1501,11 @@
     let isTriggerRestarting = false;
 
     function checkTriggerHealth() {
-        fetch(`${GAS_URL}?checkTriggerHealth=true`)
+        if (authFailed) return;
+        fetch(`${GAS_BASE}checkTriggerHealth=true`)
             .then(res => res.json())
             .then(result => {
+                if (handleUnauthorized(result)) return;
                 const banner = document.getElementById('triggerAlertBanner');
                 const detail = document.getElementById('triggerAlertDetail');
                 if (result.status === 'success' && !result.healthy) {
@@ -1387,7 +1527,7 @@
         btn.disabled = true;
         btn.innerText = '処理中...';
     
-        fetch(`${GAS_URL}?restartTrigger=true`)
+        fetch(`${GAS_BASE}restartTrigger=true`)
             .then(res => res.json())
             .then(result => {
                 if (result.status === 'success') {
